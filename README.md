@@ -75,3 +75,11 @@ constellation/
 ├── requirements.txt
 └── README.md
 ```
+
+---
+
+## Acknowledgments
+
+* **Platonic Representation Hypothesis** — Minyoung Huh, Brian Cheung, Tongzhou Wang, and Phillip Isola ([arXiv:2405.07987](https://arxiv.org/abs/2405.07987), MIT) for the core cross-modal representational convergence thesis.
+* **Plato's Key** — Vivien Cheng (`@viviencheng__`), Jerry Liu (`@jerrywliu`), Morris Yau (`@MorrisYau`), and Chris Ré ([Stanford Hazy Research](https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key)) for closed-form Procrustes hidden-state transfer without gradient descent.
+* **Plato's Imprint** — Nick Vernij / Divergent Labs for Spectrally Whitened Procrustes (`α=0.35, γ=0.05`) and the Qwen `"\n"` Token-0 attention-sink fix used in `constellation/bridge.py` and `constellation/hub.py`.
