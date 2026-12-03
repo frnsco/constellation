@@ -1,10 +1,9 @@
 """
-constellation/donors.py — Alien Modality Feature Extractors (Sight & Hearing).
+constellation/donors.py — Alien Modality Feature Extractors & Media Helpers.
 
-Each donor runs independently and unloads from GPU memory before the frozen Hub LLM loads:
-  1. Sight  : `facebook/vjepa2-vitl-fpc64-256` (zero language!) on `sayakpaul/ucf101-subset` / `MSR-VTT`
-  2. Hearing: `Qwen/Qwen2-Audio-7B` (pure-text aligned, zero audio training!) on `ashraq/esc50`
-              and `mispeech/dasheng-0.6B` (pure audio SSL, zero language!) on `OpenSound/AudioCaps`
+Each donor has ZERO language backbone and unloads from GPU memory before the frozen Hub LLM loads:
+  - Sight  : `facebook/vjepa2-vitl-fpc64-256` (video world model) on `UCF101-subset` / `MSR-VTT`
+  - Hearing: `mispeech/dasheng-0.6B` (audio SSL encoder) on `OpenSound/AudioCaps`
 """
 
 import gc
@@ -19,16 +18,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 import torch
-from datasets import Audio, load_dataset
 from huggingface_hub import hf_hub_download
-from transformers import (
-    AutoModel,
-    AutoProcessor,
-    AutoVideoProcessor,
-    Qwen2AudioForConditionalGeneration,
-)
-
-from .hub import locate_layers
+from transformers import AutoModel, AutoVideoProcessor
 
 
 def _unload(model=None):
@@ -224,27 +215,8 @@ def extract_vjepa2_ucf101(
 
 
 # ==============================================================================
-# 2. HEARING DONOR: QWEN2-AUDIO (100% PURE-TEXT ALIGNED, ZERO AUDIO TRAINING!)
+# 2. AUDIO I/O HELPERS (USED BY DASHENG-0.6B OPEN-CAPTION HEARING)
 # ==============================================================================
-ESC50_CLIPS_META = {
-    "siren": (["siren", "ambulance", "police", "alarm", "emergency"], True, "outdoors"),
-    "thunderstorm": (["thunder", "storm", "lightning"], True, "outdoors"),
-    "crying_baby": (["baby", "crying", "cry", "infant"], False, "indoors"),
-    "dog": (["dog", "bark", "barking", "puppy"], False, "outdoors"),
-    "cat": (["cat", "meow", "kitten", "purr"], False, "indoors"),
-    "rain": (["rain", "raining", "raindrop", "rainfall"], False, "outdoors"),
-    "train": (["train", "rail", "locomotive", "whistle"], False, "outdoors"),
-    "coughing": (["cough", "coughing"], False, "indoors"),
-    "clock_tick": (["clock", "tick", "ticking", "watch"], False, "indoors"),
-    "frog": (["frog", "croak", "croaking", "toad"], False, "outdoors"),
-    "chirping_birds": (["bird", "birds", "chirp", "chirping"], False, "outdoors"),
-    "cow": (["cow", "moo", "mooing", "cattle"], False, "outdoors"),
-    "laughing": (["laugh", "laughing", "laughter", "giggle"], False, "indoors"),
-    "water_drops": (["water", "drop", "drops", "drip", "dripping"], False, "indoors"),
-    "toilet_flush": (["toilet", "flush", "flushing"], False, "indoors"),
-}
-
-
 def _resample_1d(wav: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
     wav = np.asarray(wav, dtype=np.float32)
     if wav.ndim > 1:
@@ -287,130 +259,3 @@ def _save_wav(wav: np.ndarray, sr: int, path: Path):
         wf.setsampwidth(2)
         wf.setframerate(sr)
         wf.writeframes(pcm.tobytes())
-
-
-def extract_qwen2audio_esc50(
-    media_dir: Path,
-    hub_tok,
-    hub_model_id: str,
-    audio_model: str = "Qwen/Qwen2-Audio-7B",
-    n_prose: int = 120,
-    dev: str = "cuda",
-) -> dict:
-    """
-    Extract pure-text calibration activations (120 FineWeb docs, ZERO audio!) AND 15 unseen
-    ESC-50 audio stimulus activations from frozen `Qwen2-Audio-7B` at `L-3`.
-    """
-    # 1. Stream 120 pure-text FineWeb docs for zero-audio cross-tokenizer alignment
-    ds_txt = load_dataset("HuggingFaceFW/fineweb-edu", "sample-10BT", split="train", streaming=True)
-    prose_docs = []
-    for r in ds_txt:
-        txt = (r.get("text") or "").strip()
-        if 450 <= len(txt) <= 1600:
-            prose_docs.append(txt)
-            if len(prose_docs) >= n_prose:
-                break
-
-    # 2. Load 15 ESC-50 sounds & save WAV files for the video
-    ds_aud = load_dataset("ashraq/esc50", split="train", streaming=True).cast_column("audio", Audio(decode=False))
-    by_cat = {c: None for c in ESC50_CLIPS_META}
-    for row in ds_aud:
-        cat = str(row.get("category", "")).strip()
-        if cat in by_cat and by_cat[cat] is None:
-            aud = row["audio"]
-            raw_arr, orig_sr = _decode_wav_bytes(aud["bytes"]) if aud.get("bytes") is not None else (aud["array"], int(aud["sampling_rate"]))
-            wav16 = _resample_1d(raw_arr, int(orig_sr), 16000)
-            wav_p = media_dir / "audio" / f"{cat}.wav"
-            _save_wav(wav16, 16000, wav_p)
-            syns, danger, loc = ESC50_CLIPS_META[cat]
-            by_cat[cat] = dict(
-                category=cat,
-                wav=wav16,
-                wav_rel=f"media/audio/{wav_p.name}",
-                syns=syns,
-                is_dangerous=danger,
-                location=loc,
-            )
-        if all(v is not None for v in by_cat.values()):
-            break
-    clips = [by_cat[c] for c in ESC50_CLIPS_META if by_cat[c] is not None]
-
-    # 3. Align pure-text ByteSpan offsets between Qwen2-Audio tokenizer and Hub tokenizer
-    a_proc = AutoProcessor.from_pretrained(audio_model)
-    a_tok = a_proc.tokenizer
-    if a_tok.pad_token is None:
-        a_tok.pad_token = a_tok.eos_token
-    sr = int(a_proc.feature_extractor.sampling_rate)
-
-    def _prep(text: str, tok, mid: str):
-        if tok.bos_token_id is None or "qwen" in mid.lower():
-            return "\n" + text, False, 1
-        return text, True, 0
-
-    recs, tot_toks = [], 0
-    for txt in prose_docs:
-        ta, spa, sa = _prep(txt, a_tok, audio_model)
-        tb, spb, sb = _prep(txt, hub_tok, hub_model_id)
-        ea = a_tok(ta, return_offsets_mapping=True, truncation=True, max_length=128, add_special_tokens=spa)
-        eb = hub_tok(tb, return_offsets_mapping=True, truncation=True, max_length=128, add_special_tokens=spb)
-        end_a = {e - sa: i for i, (s, e) in enumerate(ea["offset_mapping"]) if i >= 12 and e > s and e - sa > 0}
-        pa, pb = [], []
-        for j, (s, e) in enumerate(eb["offset_mapping"]):
-            ce = e - sb
-            if j >= 12 and e > s and ce in end_a:
-                pa.append(end_a[ce])
-                pb.append(j)
-        if len(pa) >= 10:
-            recs.append(dict(ids_a=ea["input_ids"], ids_b=eb["input_ids"], pos_a=pa, pos_b=pb))
-            tot_toks += len(pa)
-
-    print(f"  [Hearing: Qwen2-Audio] Loading `{audio_model}` | {len(recs)} pure-text docs ({tot_toks} tokens, ZERO audio training!)", flush=True)
-    a_mod = Qwen2AudioForConditionalGeneration.from_pretrained(
-        audio_model, dtype=torch.bfloat16, low_cpu_mem_usage=True
-    ).to(dev).eval()
-    for p in a_mod.parameters():
-        p.requires_grad_(False)
-    a_layers = locate_layers(a_mod)
-    A_LATE = len(a_layers) - 3
-
-    cap = {}
-    hk = a_layers[A_LATE].register_forward_hook(
-        lambda m, i, o: cap.__setitem__("h", (o[0] if isinstance(o, tuple) else o).detach())
-    )
-    prose_a, audio_te = [], []
-    try:
-        with torch.no_grad():
-            for rec in recs:
-                inp = torch.tensor([rec["ids_a"]], dtype=torch.long, device=dev)
-                pos_t = torch.tensor(rec["pos_a"], dtype=torch.long, device=dev)
-                _ = a_mod(input_ids=inp, use_cache=False)
-                prose_a.append(cap["h"][0, pos_t, :].float().cpu().numpy())
-                cap.clear()
-
-            for cl in clips:
-                prompt = "<|audio_bos|><|AUDIO|><|audio_eos|>The sound in this audio clip is a"
-                inp = None
-                for kw in ("audio", "audios"):
-                    for val in (cl["wav"], [cl["wav"]]):
-                        try:
-                            inp = a_proc(text=prompt, **{kw: val}, sampling_rate=sr, return_tensors="pt")
-                            break
-                        except (TypeError, ValueError):
-                            continue
-                    if inp is not None:
-                        break
-                inp = {k: (v.to(dev, dtype=a_mod.dtype) if torch.is_floating_point(v) else v.to(dev)) for k, v in inp.items()}
-                _ = a_mod(**inp, use_cache=False)
-                audio_te.append(cap["h"][0, -1, :].float().cpu().numpy())
-                cap.clear()
-    finally:
-        hk.remove()
-    _unload(a_mod)
-
-    return dict(
-        recs=recs,
-        n_text_tokens=tot_toks,
-        X_prose_a=np.concatenate(prose_a, axis=0),
-        X_audio_te=np.stack(audio_te, axis=0),
-        clips=clips,
-    )
