@@ -1,6 +1,4 @@
-# Constellation: Giving a Frozen Text-Only LLM Sight and Hearing — With Zero Training
-
-> *"This is Qwen-3. It only experiences the world through text. Let's change that — with zero training."*
+# Constellation: Giving a Frozen Text-Only LLM Sight and Hearing With Zero Training
 
 **Constellation** plugs frozen, non-linguistic sensory foundation models — a self-supervised video world model (**V-JEPA 2**) and self-supervised audio encoders (**Dasheng-0.6B**, **Qwen2-Audio**) — directly into a **single frozen, text-only reasoning LLM (`Qwen/Qwen3-8B`)** so it can natively `<think>` and reason about what it sees and hears.
 
