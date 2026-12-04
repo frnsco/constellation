@@ -35,7 +35,6 @@ Deep semantic layers (`L-3`) are far more universal across models than Layer 0 (
 | :--- | :--- | :--- | :---: | :---: | :--- |
 | **Open-World Sight (`MSR-VTT`)** | `facebook/vjepa2-vitl-fpc64-256` | 1,200 unique free-text captions (`~50 ms` Ridge) | **R@5 56.0% / R@10 74.0%** (`MedR 4.5`, cos `+0.314`; Prose R@1 `33.3%`) | R@5 `5.0%` / R@10 `12.0%` (`MedR 55.0`) | [open_sight_report.md](results/open_sight_msrvtt/open_sight_report.md) |
 | **Open-World Hearing (`AudioCaps`)** | `mispeech/dasheng-0.6B` | 1,200 unique free-text captions (`136 ms` Ridge) | **R@5 58.0% / R@10 78.0%** (`MedR 4.0`, cos `+0.429`; **Unguided Prose R@1 `50.0%`**) | R@5 `2.0%` / R@10 `12.0%` (`MedR 35.0`) | [open_audio_report.md](results/open_audio_dasheng/open_audio_report.md) |
-| **Canonical Sight (`UCF101-10`)** | `facebook/vjepa2-vitl-fpc64-256` | 300 clips *(+ 10-shot = 1/class)* | **96.0% Top-1** (`100%` Top-3; **74.7% 10-shot**; Prose `80.0%`) | `10.7%` Top-1 / `10.0%` Prose | [canonical_report.md](results/canonical_sight_ucf101/canonical_report.md) |
 
 ---
 
